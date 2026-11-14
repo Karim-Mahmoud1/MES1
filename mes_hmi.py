@@ -642,9 +642,12 @@ class MesHMI(tk.Tk):
                   bg=ACCENT, fg="#000", font=("Courier New", 10, "bold"),
                   relief="flat", cursor="hand2").pack(side="left")
 
-        tk.Button(toolbar, text="⬇  Export PDF Report", command=self._export_pdf_report,
-                  bg=GREEN, fg="#000", font=("Courier New", 10, "bold"),
-                  relief="flat", cursor="hand2").pack(side="right")
+        self._btn_export_report = tk.Button(
+            toolbar, text="🔒  PDF Report (finish orders)", command=self._export_pdf_report,
+            state="disabled", bg="#526273", fg="#d5dde5",
+            font=("Courier New", 10, "bold"), relief="flat", cursor="hand2",
+        )
+        self._btn_export_report.pack(side="right")
 
         self._queue_summary_var = tk.StringVar(value="")
         tk.Label(toolbar, textvariable=self._queue_summary_var, bg=PANEL, fg=FG_DIM,
@@ -668,6 +671,13 @@ class MesHMI(tk.Tk):
 
     def _export_pdf_report(self) -> None:
         """Export a snapshot of the HMI and its production records to Downloads."""
+        if not self._all_work_orders_finished():
+            messagebox.showinfo(
+                "Production still running",
+                "The PDF report unlocks after every configured work order is finished.",
+                parent=self,
+            )
+            return
         try:
             line_data = list(self._mes.lines.values())
             total_produced = sum(item.produced for item in line_data)
@@ -716,7 +726,11 @@ class MesHMI(tk.Tk):
                 })
 
             current = self._current_wo
-            next_order = self._pending[0] if self._pending else None
+            completed_orders = sum(
+                1 for order in self._work_orders
+                if self._mes.data(order.order_number).status == LineStatus.DONE
+                and self._mes.data(order.order_number).produced >= order.quantity
+            )
             active_stage = self._line_panel._active_stage or "None"
             report_data = {
                 "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -727,17 +741,13 @@ class MesHMI(tk.Tk):
                 "current_progress": self._line_panel._progress_var.get(),
                 "current_rejected": self._line_panel._rejected_var.get(),
                 "current_yield": self._line_panel._yield_var.get(),
-                "next_order": (f"{next_order.name} (Order #{next_order.order_number})" if next_order else "None"),
-                "queue_summary": self._queue_summary_var.get(),
+                "completed_orders": completed_orders,
+                "work_order_count": len(self._work_orders),
+                "total_target": sum(item.target for item in line_data),
                 "total_produced": total_produced,
                 "total_rejected": total_rejected,
-                "overall_yield": f"{overall_yield}%",
+                "overall_yield": overall_yield,
                 "work_orders": work_orders,
-                "pending_orders": [
-                    {"number": order.order_number, "name": order.name,
-                     "quantity": order.quantity, "parts": order.parts_summary()}
-                    for order in self._pending
-                ],
                 "rejections": rejections,
                 "genealogy": genealogy,
             }
@@ -836,6 +846,7 @@ class MesHMI(tk.Tk):
         self._line_panel.show_idle()
         self._advance_preview()
         self._sync_start_button()
+        self._sync_report_button()
         self._update_queue_summary()
 
     def _advance_preview(self) -> None:
@@ -846,6 +857,23 @@ class MesHMI(tk.Tk):
 
     def _sync_start_button(self) -> None:
         self._line_panel.enable_start(self._current_wo is None and bool(self._pending))
+
+    def _all_work_orders_finished(self) -> bool:
+        return bool(self._work_orders) and all(
+            order.quantity > 0
+            and self._mes.data(order.order_number).status == LineStatus.DONE
+            and self._mes.data(order.order_number).produced >= order.quantity
+            for order in self._work_orders
+        )
+
+    def _sync_report_button(self) -> None:
+        finished = self._all_work_orders_finished()
+        self._btn_export_report.config(
+            state="normal" if finished else "disabled",
+            text="⬇  Export PDF Report" if finished else "🔒  PDF Report (finish orders)",
+            bg=GREEN if finished else "#526273",
+            fg="#000" if finished else "#d5dde5",
+        )
 
     def _open_work_order_dialog(self) -> None:
         if self._current_wo is not None:
@@ -874,6 +902,7 @@ class MesHMI(tk.Tk):
             self._current_wo = None
             self._line_panel.show_queue_complete()
             self._sync_start_button()
+            self._sync_report_button()
             self._update_queue_summary()
             return
 
@@ -908,6 +937,7 @@ class MesHMI(tk.Tk):
         else:
             self._sync_start_button()
             self._update_queue_summary()
+        self._sync_report_button()
 
     # ── Genealogy display ─────────────────────────────────────────────────────
 
